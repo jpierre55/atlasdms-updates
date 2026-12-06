@@ -11,7 +11,8 @@
 # its settings are taken from its .env and no new organization is created.
 # Afterwards, updates come from Administration -> Mises a jour; no command is needed.
 param(
-  [string]$Dir = 'C:\AtlasDMS',
+  # Not C:\AtlasDMS: Windows folder names ignore case, so it is the same folder as a C:\atlasdms source copy.
+  [string]$Dir = 'C:\ProgramData\AtlasDMS',
   [string]$FeedUrl = 'https://raw.githubusercontent.com/jpierre55/atlasdms-updates/main/feed.json',
   [string]$OldEnv = ''
 )
@@ -80,6 +81,7 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { Die 'Docker Deskt
 
 $existing = [bool](& docker volume ls -q --filter label=com.docker.compose.project=atlasdms)
 
+if (Test-Path (Join-Path $Dir '.git')) { Die "$Dir is a copy of the source code (it has a .git folder). Install into another folder, for example: -Dir C:\ProgramData\AtlasDMS" }
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 Set-Location $Dir
 

@@ -14,7 +14,7 @@ Windows (Docker Desktop running), in PowerShell:
 
 ```
 Invoke-WebRequest https://raw.githubusercontent.com/jpierre55/atlasdms-updates/main/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1      (installs into C:\ProgramData\AtlasDMS)
 ```
 
 Linux (Docker installed):

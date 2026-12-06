@@ -81,6 +81,7 @@ command -v sha256sum >/dev/null || die "sha256sum is missing."
 EXISTING=""
 if docker volume ls -q --filter label=com.docker.compose.project=atlasdms | grep -q .; then EXISTING=1; fi
 
+[ -e "$DIR/.git" ] && die "$DIR is a copy of the source code (it has a .git folder). Install into another folder (ATLAS_DIR=...)."
 mkdir -p "$DIR"
 cd "$DIR"
 umask 077
