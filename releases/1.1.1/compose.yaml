@@ -1,0 +1,224 @@
+# AtlasDMS — installation for one organization (private mode) with Docker Compose.
+# Guide: docs/operations/INSTALL_DOCKER.md
+#
+# Installed from published images (Phase 6d): install.sh / install.ps1 download this file for a signed
+# version and write .env; updates then come from Administration → Mises à jour.
+# Built from the code instead (development, or before Phase 6d): add compose.build.yaml, e.g.
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+# (or COMPOSE_FILE in .env, see .env.example). This file has no build section so it can be published as is.
+#
+# Only the web container publishes ports. PostgreSQL, Redis and the API stay on the internal network.
+
+name: atlasdms
+
+x-atlas-env: &atlas-env
+  NODE_ENV: production
+  DEPLOYMENT_MODE: private
+  PRIVATE_TENANT_SLUG: ${ATLAS_ORG_SLUG:-org}
+  TENANT_BASE_DOMAIN: ${ATLAS_HOSTNAME:-localhost}
+  APP_URL_TEMPLATE: https://${ATLAS_HOSTNAME:-localhost}:${ATLAS_HTTPS_PORT:-8443}
+  CORS_ORIGINS: ""
+  TRUST_PROXY: "true"
+  COOKIE_SECURE: "true"
+  DATABASE_NAME: atlasdms
+  STORAGE_PROVIDER: filesystem
+  STORAGE_FS_ROOT: /data/documents
+  OCR_LANGUAGES: ${OCR_LANGUAGES:-fra+eng}
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+  MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-104857600}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_SECURE: ${SMTP_SECURE:-false}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  MAIL_FROM: ${MAIL_FROM:-AtlasDMS <no-reply@localhost>}
+  ATLAS_VERSION: ${ATLAS_VERSION:-local}
+
+x-atlas-image: &atlas-image
+  # Phase 6c: a published version (set by the update service in .env), else the image built here.
+  image: ${ATLAS_API_IMAGE:-atlasdms-api:local}
+  environment: *atlas-env
+  # "edge" gives the API and worker outgoing access (e-mail, LogicalDOC import); nothing is published.
+  networks: [internal, edge]
+
+services:
+  init:
+    <<: *atlas-image
+    command: ["init-secrets"]
+    restart: "no"
+    volumes:
+      - admin-secrets:/run/atlas-secrets/admin
+      - app-secrets:/run/atlas-secrets/app
+      - backup-secrets:/run/atlas-secrets/backup
+      - backup-key:/run/atlas-secrets/backup-key
+
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    depends_on:
+      init: { condition: service_completed_successfully }
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/atlas-secrets/admin/postgres_password
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - admin-secrets:/run/atlas-secrets/admin:ro
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    depends_on:
+      init: { condition: service_completed_successfully }
+    # The entrypoint drops to the redis user after the password file (root-readable only) is read.
+    entrypoint: ["sh", "-c", "exec docker-entrypoint.sh redis-server --appendonly yes --requirepass \"$$(cat /run/atlas-secrets/app/redis_password)\""]
+    volumes:
+      - redis-data:/data
+      - app-secrets:/run/atlas-secrets/app:ro
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/atlas-secrets/app/redis_password)\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  setup:
+    <<: *atlas-image
+    command: ["setup"]
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+    volumes:
+      - admin-secrets:/run/atlas-secrets/admin:ro
+      - app-secrets:/run/atlas-secrets/app:ro
+      - backup-secrets:/run/atlas-secrets/backup:ro
+      - documents:/data/documents
+
+  api:
+    <<: *atlas-image
+    command: ["api"]
+    restart: unless-stopped
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    environment:
+      <<: *atlas-env
+      # Phase 6b: the page reads the backup service's status; the key only for « Télécharger la clé ».
+      BACKUP_STATUS_DIR: /var/lib/atlas-backup/status
+      BACKUP_KEY_FILE: /run/atlas-secrets/backup-key/backup_encryption_key
+      UPDATER_STATUS_DIR: /var/lib/atlas-updater/status
+    volumes:
+      - updater-status:/var/lib/atlas-updater/status:ro
+      - app-secrets:/run/atlas-secrets/app:ro
+      - backup-key:/run/atlas-secrets/backup-key:ro
+      - backup-status:/var/lib/atlas-backup/status:ro
+      - documents:/data/documents
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  worker:
+    <<: *atlas-image
+    command: ["worker"]
+    restart: unless-stopped
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    environment:
+      <<: *atlas-env
+      # Phase 6b: the worker tells administrators about a failed or late backup.
+      BACKUP_STATUS_DIR: /var/lib/atlas-backup/status
+    volumes:
+      - app-secrets:/run/atlas-secrets/app:ro
+      - backup-status:/var/lib/atlas-backup/status:ro
+      - documents:/data/documents
+
+  # Phase 6b (ADR-080): daily encrypted backups and the requests made in Administration → Sauvegardes.
+  # It reads the database with a read-only role and the documents read-only; it writes only backups and its status.
+  backup:
+    <<: *atlas-image
+    command: ["backup"]
+    restart: unless-stopped
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    volumes:
+      - app-secrets:/run/atlas-secrets/app:ro
+      - backup-secrets:/run/atlas-secrets/backup:ro
+      - backup-key:/run/atlas-secrets/backup-key:ro
+      - backup-status:/var/lib/atlas-backup/status
+      - backup-work:/var/lib/atlas-backup/work
+      - documents:/data/documents:ro
+      # Where the copies go. Named volumes by default; set ATLAS_BACKUP_DIR / ATLAS_NAS_DIR in .env to a folder
+      # of the server or a mounted NAS share to use it instead (see docs/operations/INSTALL_DOCKER.md).
+      - ${ATLAS_BACKUP_DIR:-backups}:/backups
+      - ${ATLAS_NAS_DIR:-nas}:/nas
+
+  # Phase 6c (ADR-081): updates and restores from Administration → Mises à jour. The only service with the
+  # Docker socket (it stops, replaces and starts the others) and database administrator rights (restores).
+  # It reaches the update feed and the image registry; it publishes nothing.
+  updater:
+    image: ${ATLAS_UPDATER_IMAGE:-atlasdms-updater:local}
+    command: ["updates"]
+    user: "0:0"
+    restart: unless-stopped
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    environment:
+      <<: *atlas-env
+      ATLAS_UPDATE_FEED_URL: ${ATLAS_UPDATE_FEED_URL:-https://raw.githubusercontent.com/jpierre55/atlasdms-updates/main/feed.json}
+      ATLAS_PROJECT_DIR: /project
+      COMPOSE_PROJECT_NAME: atlasdms
+      UPDATER_STATUS_DIR: /var/lib/atlas-updater/status
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./:/project
+      - admin-secrets:/run/atlas-secrets/admin:ro
+      - app-secrets:/run/atlas-secrets/app:ro
+      - backup-secrets:/run/atlas-secrets/backup:ro
+      - backup-key:/run/atlas-secrets/backup-key:ro
+      - updater-status:/var/lib/atlas-updater/status
+      - backup-work:/var/lib/atlas-backup/work
+      - documents:/data/documents
+      - ${ATLAS_BACKUP_DIR:-backups}:/backups
+      - ${ATLAS_NAS_DIR:-nas}:/nas
+    networks: [internal, edge]
+
+  web:
+    image: ${ATLAS_WEB_IMAGE:-atlasdms-web:local}
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
+    environment:
+      ATLAS_HOSTNAME: ${ATLAS_HOSTNAME:-localhost}
+    ports:
+      - "${ATLAS_BIND:-0.0.0.0}:${ATLAS_HTTPS_PORT:-8443}:443"
+    volumes:
+      - certs:/etc/atlas/certs
+    networks: [internal, edge]
+
+networks:
+  internal:
+    internal: true
+  edge: {}
+
+volumes:
+  admin-secrets:
+  app-secrets:
+  backup-secrets:
+  backup-key:
+  backup-status:
+  backup-work:
+  updater-status:
+  backups:
+  nas:
+  db-data:
+  redis-data:
+  documents:
+  certs:
