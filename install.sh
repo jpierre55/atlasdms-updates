@@ -134,7 +134,7 @@ docker compose up -d
 PORT=$(envget ATLAS_HTTPS_PORT .env); PORT=${PORT:-8443}
 HOST=$(envget ATLAS_HOSTNAME .env); HOST=${HOST:-localhost}
 for _ in $(seq 1 90); do
-  if docker compose exec -T api node -e "fetch('http://127.0.0.1:3000/api/v1/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then READY=1; break; fi
+  if docker compose exec -T api node -e "fetch('http://127.0.0.1:3000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then READY=1; break; fi
   sleep 5
 done
 [ -n "${READY:-}" ] || die "AtlasDMS did not answer after 7 minutes. See: docker compose -f $DIR/compose.yaml ps / logs api"

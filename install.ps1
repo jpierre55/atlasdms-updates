@@ -137,7 +137,7 @@ $port = EnvGet 'ATLAS_HTTPS_PORT' $envFile; if (-not $port) { $port = '8443' }
 $hostName = EnvGet 'ATLAS_HOSTNAME' $envFile; if (-not $hostName) { $hostName = 'localhost' }
 $ready = $false
 for ($i = 0; $i -lt 90; $i++) {
-  & docker compose exec -T api node -e "fetch('http://127.0.0.1:3000/api/v1/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" *> $null
+  & docker compose exec -T api node -e "fetch('http://127.0.0.1:3000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" *> $null
   if ($LASTEXITCODE -eq 0) { $ready = $true; break }
   Start-Sleep -Seconds 5
 }
