@@ -1,0 +1,2 @@
+# Signed files are checked by their SHA-256: keep them byte for byte on every system.
+* -text
